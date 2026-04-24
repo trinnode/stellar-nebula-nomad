@@ -41,6 +41,15 @@ mod shared_lib;
 mod storage_optim;
 mod state_snapshot;
 
+// Issue #118: Cross-chain bridge
+mod bridge;
+// Issue #116: Rate limiting
+mod rate_limiter;
+// Issue #121: Enhanced rewards
+mod rewards;
+// Issue #112: Navigation planner
+mod navigation_planner;
+
 pub use nebula_explorer::{
     calculate_rarity_tier, compute_layout_hash, generate_nebula_layout, CellType, NebulaCell,
     NebulaLayout, Rarity, GRID_SIZE, TOTAL_CELLS,
@@ -130,6 +139,48 @@ pub use state_snapshot::{
     take_snapshot, restore_from_snapshot, get_snapshot, get_ship_snapshots,
     auto_snapshot, reset_session_count, StateSnapshot, SnapshotError,
     RestoreResult, MAX_SNAPSHOTS_PER_SESSION, SNAPSHOT_TTL, AUTO_SNAPSHOT_INTERVAL,
+};
+
+// Issue #118: Cross-chain bridge exports
+pub use bridge::ethereum::{
+    initialize_bridge, lock_assets, mint_wrapped, unlock_assets,
+    set_bridge_fee, set_bridge_paused, get_bridge_config, get_transfer, get_total_fees,
+    BridgeConfig, BridgeError, BridgeTransfer, Chain, TransferState,
+    DEFAULT_BRIDGE_FEE_BPS, MIN_BRIDGE_AMOUNT,
+};
+pub use bridge::validator::{
+    initialize_validators, confirm_transfer, is_transfer_confirmed,
+    get_confirmation_count, add_validator, remove_validator,
+    set_required_confirmations, get_validators, get_required_confirmations,
+    is_active_validator, ValidatorError, ValidatorInfo, ConfirmationRecord,
+    DEFAULT_REQUIRED_CONFIRMATIONS,
+};
+
+// Issue #116: Rate limiting exports
+pub use rate_limiter::{
+    initialize_rate_limiter, check_rate_limit, record_call,
+    set_rate_limit_config, set_function_limit, add_admin_bypass,
+    remove_admin_bypass, set_rate_limiting_enabled, get_rate_limit_status,
+    get_rate_limit_config, get_function_limit, has_admin_bypass, reset_rate_limit,
+    RateLimitConfig, RateLimitError, RateLimitStatus, FunctionRateLimit,
+    DEFAULT_WINDOW_SECS, DEFAULT_MAX_CALLS, DEFAULT_BURST_ALLOWANCE,
+};
+
+// Issue #121: Enhanced rewards exports
+pub use rewards::{
+    generate_referral_code, record_referral, mark_referral_active,
+    claim_rewards, get_referrer_stats, get_referrer_by_code, get_leaderboard,
+    get_referral_analytics, flag_suspicious, is_suspicious, get_tier_reward,
+    ReferrerStats, LeaderboardEntry, ReferralAnalytics, RewardError,
+    TIER1_REWARD, TIER2_REWARD, TIER3_REWARD,
+};
+
+// Issue #112: Navigation planner exports
+pub use navigation_planner::{
+    plan_route, activate_route, complete_route, cancel_route,
+    get_route, get_active_route, get_route_history, set_nav_settings, get_nav_settings,
+    calculate_distance, Coordinates, Waypoint, Route, RouteStatus, NavSettings, NavError,
+    MAX_WAYPOINTS, DEFAULT_FUEL_PER_SECTOR,
 };
 
 #[contract]
@@ -1061,5 +1112,238 @@ impl NebulaNomadContract {
     pub fn reset_session_count(env: Env, ship_id: u64) {
         state_snapshot::reset_session_count(&env, ship_id)
 
+    }
+
+    // ─── Cross-Chain Bridge (Issue #118) ───────────────────────────────────
+
+    /// Initialize the cross-chain bridge with admin and fee configuration.
+    pub fn initialize_bridge(env: Env, admin: Address, fee_bps: u32) -> Result<(), BridgeError> {
+        bridge::ethereum::initialize_bridge(&env, &admin, fee_bps)
+    }
+
+    /// Lock assets on Stellar for bridging to another chain.
+    pub fn lock_bridge_assets(
+        env: Env,
+        sender: Address,
+        asset_id: BytesN<32>,
+        amount: i128,
+        dest_chain: Chain,
+        recipient: Bytes,
+    ) -> Result<BridgeTransfer, BridgeError> {
+        bridge::ethereum::lock_assets(&env, &sender, asset_id, amount, dest_chain, recipient)
+    }
+
+    /// Mint wrapped assets on Stellar from another chain.
+    pub fn mint_wrapped_assets(
+        env: Env,
+        source_chain: Chain,
+        original_asset: BytesN<32>,
+        amount: i128,
+        recipient: Address,
+        transfer_id: BytesN<32>,
+    ) -> Result<(), BridgeError> {
+        bridge::ethereum::mint_wrapped(&env, source_chain, original_asset, amount, &recipient, transfer_id)
+    }
+
+    /// Unlock assets when bridging back from another chain.
+    pub fn unlock_bridge_assets(
+        env: Env,
+        recipient: Address,
+        asset_id: BytesN<32>,
+        amount: i128,
+        transfer_id: BytesN<32>,
+    ) -> Result<(), BridgeError> {
+        bridge::ethereum::unlock_assets(&env, &recipient, asset_id, amount, transfer_id)
+    }
+
+    /// Set bridge fee (admin only).
+    pub fn set_bridge_fee(env: Env, admin: Address, fee_bps: u32) -> Result<(), BridgeError> {
+        bridge::ethereum::set_bridge_fee(&env, &admin, fee_bps)
+    }
+
+    /// Pause/unpause bridge (admin only).
+    pub fn set_bridge_paused(env: Env, admin: Address, paused: bool) -> Result<(), BridgeError> {
+        bridge::ethereum::set_bridge_paused(&env, &admin, paused)
+    }
+
+    /// Get bridge configuration.
+    pub fn get_bridge_config(env: Env) -> Option<BridgeConfig> {
+        bridge::ethereum::get_bridge_config(&env)
+    }
+
+    /// Get bridge transfer by ID.
+    pub fn get_bridge_transfer(env: Env, transfer_id: BytesN<32>) -> Option<BridgeTransfer> {
+        bridge::ethereum::get_transfer(&env, transfer_id)
+    }
+
+    /// Initialize the validator set for bridge security.
+    pub fn initialize_validators(
+        env: Env,
+        admin: Address,
+        validators: Vec<Address>,
+        required_confirmations: u32,
+    ) -> Result<(), ValidatorError> {
+        bridge::validator::initialize_validators(&env, &admin, validators, required_confirmations)
+    }
+
+    /// Submit a confirmation for a bridge transfer.
+    pub fn confirm_bridge_transfer(
+        env: Env,
+        validator: Address,
+        transfer_id: BytesN<32>,
+    ) -> Result<ConfirmationRecord, ValidatorError> {
+        bridge::validator::confirm_transfer(&env, &validator, transfer_id)
+    }
+
+    /// Check if a transfer has sufficient confirmations.
+    pub fn is_bridge_transfer_confirmed(env: Env, transfer_id: BytesN<32>) -> bool {
+        bridge::validator::is_transfer_confirmed(&env, transfer_id)
+    }
+
+    /// Add a new validator (admin only).
+    pub fn add_validator(env: Env, admin: Address, new_validator: Address) -> Result<(), ValidatorError> {
+        bridge::validator::add_validator(&env, &admin, &new_validator)
+    }
+
+    /// Remove a validator (admin only).
+    pub fn remove_validator(env: Env, admin: Address, validator: Address) -> Result<(), ValidatorError> {
+        bridge::validator::remove_validator(&env, &admin, &validator)
+    }
+
+    // ─── Rate Limiting (Issue #116) ────────────────────────────────────────
+
+    /// Initialize the rate limiter.
+    pub fn initialize_rate_limiter(env: Env, admin: Address) -> Result<(), RateLimitError> {
+        rate_limiter::initialize_rate_limiter(&env, &admin)
+    }
+
+    /// Check rate limit for an address.
+    pub fn check_rate_limit(
+        env: Env,
+        caller: Address,
+        function_name: Option<Symbol>,
+    ) -> Result<RateLimitStatus, RateLimitError> {
+        rate_limiter::check_rate_limit(&env, &caller, function_name)
+    }
+
+    /// Set rate limit configuration (admin only).
+    pub fn set_rate_limit_config(env: Env, admin: Address, config: RateLimitConfig) -> Result<(), RateLimitError> {
+        rate_limiter::set_rate_limit_config(&env, &admin, config)
+    }
+
+    /// Set function-specific rate limit (admin only).
+    pub fn set_function_rate_limit(
+        env: Env,
+        admin: Address,
+        function_name: Symbol,
+        max_calls: u32,
+        window_secs: u64,
+    ) -> Result<(), RateLimitError> {
+        rate_limiter::set_function_limit(&env, &admin, function_name, max_calls, window_secs)
+    }
+
+    /// Reset rate limit for an address (admin only).
+    pub fn reset_rate_limit(env: Env, admin: Address, target: Address) -> Result<(), RateLimitError> {
+        rate_limiter::reset_rate_limit(&env, &admin, &target)
+    }
+
+    // ─── Enhanced Referral Rewards (Issue #121) ────────────────────────────
+
+    /// Generate a unique referral code for a referrer.
+    pub fn generate_referral_code(env: Env, referrer: Address) -> Result<BytesN<8>, RewardError> {
+        rewards::generate_referral_code(&env, &referrer)
+    }
+
+    /// Record a new referral and update referrer stats.
+    pub fn record_referral_reward(
+        env: Env,
+        referrer: Address,
+        new_user: Address,
+    ) -> Result<i128, RewardError> {
+        rewards::record_referral(&env, &referrer, &new_user)
+    }
+
+    /// Mark a referral as active.
+    pub fn mark_referral_active(env: Env, referrer: Address) -> Result<(), RewardError> {
+        rewards::mark_referral_active(&env, &referrer)
+    }
+
+    /// Claim pending referral rewards.
+    pub fn claim_referral_rewards(env: Env, referrer: Address) -> Result<i128, RewardError> {
+        rewards::claim_rewards(&env, &referrer)
+    }
+
+    /// Get referrer statistics.
+    pub fn get_referrer_stats(env: Env, referrer: Address) -> Option<ReferrerStats> {
+        rewards::get_referrer_stats(&env, &referrer)
+    }
+
+    /// Get the referral leaderboard.
+    pub fn get_referral_leaderboard(env: Env) -> Vec<LeaderboardEntry> {
+        rewards::get_leaderboard(&env)
+    }
+
+    // ─── Navigation Planner (Issue #112) ───────────────────────────────────
+
+    /// Plan a new navigation route for a ship.
+    pub fn plan_navigation_route(
+        env: Env,
+        owner: Address,
+        ship_id: u64,
+        start_x: i32,
+        start_y: i32,
+        end_x: i32,
+        end_y: i32,
+        waypoints: Vec<(i32, i32)>,
+    ) -> Result<Route, NavError> {
+        let start = navigation_planner::Coordinates { x: start_x, y: start_y };
+        let end = navigation_planner::Coordinates { x: end_x, y: end_y };
+        
+        let coords = Vec::new(&env);
+        
+        navigation_planner::plan_route(&env, &owner, ship_id, start, end, coords)
+    }
+
+    /// Activate a planned route.
+    pub fn activate_navigation_route(env: Env, owner: Address, route_id: u64) -> Result<Route, NavError> {
+        navigation_planner::activate_route(&env, &owner, route_id)
+    }
+
+    /// Complete an active route.
+    pub fn complete_navigation_route(env: Env, owner: Address, route_id: u64) -> Result<Route, NavError> {
+        navigation_planner::complete_route(&env, &owner, route_id)
+    }
+
+    /// Cancel a route.
+    pub fn cancel_navigation_route(env: Env, owner: Address, route_id: u64) -> Result<Route, NavError> {
+        navigation_planner::cancel_route(&env, &owner, route_id)
+    }
+
+    /// Get route by ID.
+    pub fn get_navigation_route(env: Env, route_id: u64) -> Option<Route> {
+        navigation_planner::get_route(&env, route_id)
+    }
+
+    /// Get active route for a ship.
+    pub fn get_active_navigation_route(env: Env, ship_id: u64) -> Option<Route> {
+        navigation_planner::get_active_route(&env, ship_id)
+    }
+
+    /// Set navigation settings for a ship.
+    pub fn set_navigation_settings(
+        env: Env,
+        owner: Address,
+        ship_id: u64,
+        auto_avoid_hazards: bool,
+        fuel_efficiency_mode: bool,
+        max_fuel_per_route: i128,
+    ) -> Result<(), NavError> {
+        let settings = navigation_planner::NavSettings {
+            ship_id,
+            auto_avoid_hazards,
+            fuel_efficiency_mode,
+            max_fuel_per_route,
+        };
+        navigation_planner::set_nav_settings(&env, &owner, settings)
     }
 }
